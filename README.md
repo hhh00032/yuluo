@@ -50,10 +50,13 @@
 
 ## 快速开始
 
-当前版本为 **v1.0.0**。仓库暂不附预编译下载，请从源码运行，或在本地构建免安装绿色版。
+当前版本为 **v1.0.0**。前往 [GitHub Releases](https://github.com/hhh00032/yuluo/releases/latest) 下载 Windows x64 免安装绿色版（ZIP，解压即用），也可以从源码运行或在本地构建。
 
 ```powershell
-# 本地构建完成后
+# 解压下载的 ZIP 后，在解压目录运行
+.\YuLuo\YuLuo.exe
+
+# 或在源码目录本地构建完成后
 .\dist\YuLuo\YuLuo.exe
 ```
 

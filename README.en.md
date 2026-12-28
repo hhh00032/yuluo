@@ -51,10 +51,13 @@ The English interface is shown at the top of this README. For the original-langu
 
 ## Quick start
 
-Current version: **v1.0.0**. There is no prebuilt download attached to this repository yet; run from source or build the portable folder locally.
+Current version: **v1.0.0**. Download the portable Windows x64 build (ZIP, ready to run) from [GitHub Releases](https://github.com/hhh00032/yuluo/releases/latest), or run it from source / build it locally.
 
 ```powershell
-# After building locally
+# After extracting the downloaded ZIP, from the extraction folder
+.\YuLuo\YuLuo.exe
+
+# Or after building locally from the source repository
 .\dist\YuLuo\YuLuo.exe
 ```
 
