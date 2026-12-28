@@ -1,0 +1,25 @@
+# Python / virtual environments
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Project-local caches, build output and scratch space (all stay on D:)
+.cache/
+.qtmp/
+.runtime/
+.tmp/
+build/
+dist/
+*.spec.bak
+
+# Large local model weights — fetched separately, never committed
+models/*
+!models/README.md
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yuluo"
+version = "1.0.0"
+description = "语落 YuLuo — 按住说，松手成字的单进程本地语音听写工具"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "YuLuo contributors" }]
+dependencies = [
+    "PySide6-Essentials>=6.8",
+    "numpy>=1.26",
+    "onnxruntime>=1.20",
+    "sentencepiece>=0.2",
+    "sounddevice>=0.5",
+    "soundfile>=0.13",
+    "pynput>=1.7",
+    "pypinyin>=0.51",
+    "rapidfuzz>=3.9",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pillow>=10"]
+build = ["pyinstaller>=6.10", "pillow>=10"]
+
+[project.gui-scripts]
+yuluo = "yuluo.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"
