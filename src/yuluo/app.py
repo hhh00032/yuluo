@@ -137,6 +137,7 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtWidgets import QApplication
 
     from .controller import AppController
+    from .i18n import set_language, tr
     from .ui import theme
     from .ui.main_window import MainWindow
 
@@ -171,6 +172,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     controller = AppController(paths)
+    set_language(controller.config.ui_language)
+    theme.set_theme(controller.config.theme)
+    app.setFont(theme.ui_font(10))
+    app.setStyleSheet(theme.stylesheet())
     window = MainWindow(controller, paths)
     window_holder["window"] = window
 
@@ -179,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
         controller.reapply_postprocess()
     except Exception:
         log.exception("加载热词/替换规则失败")
-        controller.notice.emit("热词或替换规则加载失败，其余功能不受影响", "error")
+        controller.notice.emit(tr("notice.postprocess_failed"), "error")
 
     cleaned = {"done": False}
 

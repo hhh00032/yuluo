@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .i18n import current_language
+
 TRIGGER_PRESETS: dict[str, str] = {
     "caps_lock": "Caps Lock",
     "right_alt": "右 Alt",
@@ -91,17 +93,71 @@ _KEY_LABELS: dict[int, str] = {
     0xDE: "引号",
 }
 
+_EN_KEY_LABELS: dict[int, str] = {
+    0x20: "Space",
+    0x5B: "Left Win",
+    0x5C: "Right Win",
+    0x5D: "Menu",
+    0x6A: "Numpad *",
+    0x6B: "Numpad +",
+    0x6D: "Numpad -",
+    0x6E: "Numpad .",
+    0x6F: "Numpad /",
+    0xA0: "Left Shift",
+    0xA1: "Right Shift",
+    0xA2: "Left Ctrl",
+    0xA3: "Right Ctrl",
+    0xA4: "Left Alt",
+    0xA5: "Right Alt",
+    0xA6: "Browser Back",
+    0xA7: "Browser Forward",
+    0xA8: "Browser Refresh",
+    0xA9: "Browser Stop",
+    0xAA: "Browser Search",
+    0xAB: "Browser Favorites",
+    0xAC: "Browser Home",
+    0xAD: "Mute",
+    0xAE: "Volume Down",
+    0xAF: "Volume Up",
+    0xB0: "Next Track",
+    0xB1: "Previous Track",
+    0xB2: "Stop Media",
+    0xB3: "Play/Pause",
+    0xBA: "Semicolon",
+    0xBB: "Equals",
+    0xBC: "Comma",
+    0xBD: "Minus",
+    0xBE: "Period",
+    0xBF: "Slash",
+    0xC0: "Backquote",
+    0xDB: "Left Bracket",
+    0xDC: "Backslash",
+    0xDD: "Right Bracket",
+    0xDE: "Quote",
+}
 
-def key_label(vk: int) -> str:
+_EN_TRIGGER_LABELS: dict[str, str] = {
+    "caps_lock": "Caps Lock",
+    "right_alt": "Right Alt",
+    "f2": "F2",
+    "mouse_x1": "Mouse X1",
+    "mouse_x2": "Mouse X2",
+    "mouse_middle": "Middle click",
+    "mouse_right": "Right click",
+}
+
+
+def key_label(vk: int, language: str | None = None) -> str:
+    lang = language or current_language()
     if vk in _KEY_LABELS:
-        return _KEY_LABELS[vk]
+        return _EN_KEY_LABELS.get(vk, _KEY_LABELS[vk]) if lang == "en" else _KEY_LABELS[vk]
     if 0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A:
         return chr(vk)
     if 0x60 <= vk <= 0x69:
-        return f"小键盘 {vk - 0x60}"
+        return f"Numpad {vk - 0x60}" if lang == "en" else f"小键盘 {vk - 0x60}"
     if 0x70 <= vk <= 0x87:
         return f"F{vk - 0x6F}"
-    return f"按键 {vk:02X}"
+    return f"Key {vk:02X}" if lang == "en" else f"按键 {vk:02X}"
 
 
 def canonical_trigger(value: Any) -> str | None:
@@ -134,15 +190,18 @@ def trigger_spec(trigger: str) -> dict[str, Any] | None:
     return {"kind": "keyboard", "vk": vk}
 
 
-def trigger_label(trigger: str) -> str:
+def trigger_label(trigger: str, language: str | None = None) -> str:
+    lang = language or current_language()
     value = canonical_trigger(trigger)
     if value is None:
         return TRIGGER_PRESETS["caps_lock"] if trigger is None else str(trigger)
+    if lang == "en" and value in _EN_TRIGGER_LABELS:
+        return _EN_TRIGGER_LABELS[value]
     if value in TRIGGER_PRESETS:
         return TRIGGER_PRESETS[value]
     if value in _ID_TO_MOUSE:
         return _MOUSE_LABELS[_ID_TO_MOUSE[value]]
-    return key_label(int(value[3:], 16))
+    return key_label(int(value[3:], 16), lang)
 
 
 def captured_key_trigger(vk: int) -> str:

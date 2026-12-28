@@ -11,6 +11,19 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 
 
+@pytest.fixture(autouse=True)
+def reset_ui_preferences():
+    """Keep global language/theme state isolated between tests."""
+    from yuluo.i18n import set_language
+    from yuluo.ui import theme
+
+    set_language("zh")
+    theme.set_theme("light")
+    yield
+    set_language("zh")
+    theme.set_theme("light")
+
+
 @pytest.fixture(scope="session")
 def qapp():
     from PySide6.QtWidgets import QApplication

@@ -7,11 +7,15 @@ from datetime import datetime
 from pathlib import Path, PureWindowsPath
 import wave
 
+from .i18n import current_language
+
 _NAME_FORMAT = "%Y%m%d-%H%M%S-%f"
 
 
 def format_duration(seconds: float) -> str:
     value = max(0.0, float(seconds or 0.0))
+    if current_language() == "en":
+        return "<0.1 s" if value < 0.1 else f"{value:.1f} s"
     if value < 0.1:
         return "<0.1 秒"
     return f"{value:.1f} 秒"

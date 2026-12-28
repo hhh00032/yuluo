@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..i18n import tr
 from ..recordings import format_duration
 from . import theme
 
@@ -54,8 +55,11 @@ class NavButton(QPushButton):
         self.toggled.connect(self._refresh_icon)
 
     def _refresh_icon(self, checked: bool) -> None:
-        color = "#FFFFFF" if checked else "#666666"
+        color = theme.COLORS["sidebar_active_fg"] if checked else theme.COLORS["sidebar_text"]
         self.setIcon(theme.icon(self._icon_name, color, 17))
+
+    def refresh_theme(self) -> None:
+        self._refresh_icon(self.isChecked())
 
 
 class TriggerChip(QPushButton):
@@ -84,7 +88,7 @@ class TriggerChip(QPushButton):
         self._hover_timer.setSingleShot(True)
         self._hover_timer.setInterval(self.HOVER_DELAY_MS)
         self._hover_timer.timeout.connect(self._reveal_remove)
-        self.setAccessibleDescription("悬停片刻后可点击右下角的叉号删除")
+        self.setAccessibleDescription(tr("widget.trigger.remove_hint"))
 
     def sizeHint(self) -> QSize:
         hint = super().sizeHint()
@@ -172,11 +176,11 @@ class TriggerChip(QPushButton):
         circle = QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2)
         active = self.isChecked()
         if active:
-            fill = QColor("#B8B8B8") if self._remove_pressed else QColor("#FFFFFF")
-            mark = QColor("#111111")
+            fill = QColor(theme.COLORS["border_hover"] if self._remove_pressed else theme.COLORS["on_primary"])
+            mark = QColor(theme.COLORS["primary"])
         else:
-            fill = QColor("#4D4D4D") if self._remove_pressed else QColor("#1A1A1A")
-            mark = QColor("#FFFFFF")
+            fill = QColor(theme.COLORS["primary_hover"] if self._remove_pressed else theme.COLORS["primary"])
+            mark = QColor(theme.COLORS["on_primary"])
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(fill)
         painter.drawEllipse(circle)
@@ -230,8 +234,8 @@ class ToggleSwitch(QAbstractButton):
         off = QColor(theme.COLORS["track_off"])
         on = QColor(theme.COLORS["primary"])
         if not self.isEnabled():
-            off = QColor("#E5E5E5")
-            on = QColor("#AFAFAF")
+            off = QColor(theme.COLORS["track_disabled"])
+            on = QColor(theme.COLORS["primary_disabled_bg"])
         t = max(0.0, min(1.0, self._offset))
         track = QColor(
             int(off.red() + (on.red() - off.red()) * t),
@@ -246,17 +250,17 @@ class ToggleSwitch(QAbstractButton):
         cy = rect.center().y()
         painter.setBrush(QColor(0, 0, 0, 28))
         painter.drawEllipse(QRectF(x - knob_r, cy - knob_r + 1.0, knob_r * 2, knob_r * 2))
-        painter.setBrush(QColor("#FFFFFF"))
+        painter.setBrush(QColor(theme.COLORS["knob"]))
         painter.drawEllipse(QRectF(x - knob_r, cy - knob_r, knob_r * 2, knob_r * 2))
         if self.hasFocus():
-            painter.setPen(QPen(QColor("#8C8C8C"), 1.1))
+            painter.setPen(QPen(QColor(theme.COLORS["focus_border"]), 1.1))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(rect.adjusted(-0.5, -0.5, 0.5, 0.5), radius, radius)
         painter.end()
 
 
 class VoiceBar(QWidget):
-    """Slim hold-to-talk bar: soft grey at rest, near-black only while listening."""
+    """Slim hold-to-talk bar: neutral at rest, warm amber only while listening."""
 
     hold_started = Signal()
     hold_ended = Signal()
@@ -264,16 +268,7 @@ class VoiceBar(QWidget):
 
     HEIGHT = 38
 
-    _LABELS = {
-        "ready": "按住说话",
-        "listening": "正在聆听",
-        "recognizing": "正在识别",
-        "loading": "模型加载中",
-        "error": "引擎未就绪",
-        "paused": "听写已暂停",
-        "unloaded": "引擎未启动",
-        "stopped": "引擎未启动",
-    }
+    _STATES = ("ready", "listening", "recognizing", "loading", "error", "paused", "unloaded", "stopped")
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -282,14 +277,14 @@ class VoiceBar(QWidget):
         self._pressing = False
         self._phase = 0.0
         self._level = 0.0
-        self._trigger_label = "鼠标 X2"
+        self._trigger_label = tr("trigger.default")
         self.setObjectName("voiceBar")
         self.setFixedHeight(self.HEIGHT)
         self.setMinimumWidth(320)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setAccessibleName("按住说话")
-        self.setToolTip("按住说话，松开自动输入到当前光标处。")
+        self.setAccessibleName(tr(f"voicebar.label.{self._state}"))
+        self.setToolTip(self._hint())
         self._timer = QTimer(self)
         self._timer.setInterval(33)
         self._timer.timeout.connect(self._tick)
@@ -300,7 +295,8 @@ class VoiceBar(QWidget):
         return self._state
 
     def set_state(self, state: str) -> None:
-        state = state if state in self._LABELS else "unloaded"
+        state = state if state in self._STATES else "unloaded"
+        self.setAccessibleName(tr(f"voicebar.label.{state}"))
         if state == self._state:
             return
         self._state = state
@@ -312,9 +308,13 @@ class VoiceBar(QWidget):
         self.update()
 
     def set_trigger_label(self, label: str) -> None:
-        self._trigger_label = str(label or "鼠标 X2")
-        if self._state == "ready":
-            self.setToolTip(self._tooltip())
+        self._trigger_label = str(label or tr("trigger.default"))
+        self.setToolTip(self._tooltip())
+        self.update()
+
+    def retranslate(self) -> None:
+        self.setAccessibleName(tr(f"voicebar.label.{self._state}"))
+        self.setToolTip(self._tooltip())
         self.update()
 
     def set_level(self, level: float) -> None:
@@ -328,20 +328,14 @@ class VoiceBar(QWidget):
         return self._state == "listening"
 
     def _hint(self) -> str:
-        return {
-            "ready": f"按住 {self._trigger_label} 说话，松开自动输入",
-            "listening": "松开结束",
-            "recognizing": "请稍候",
-            "loading": "正在载入模型",
-            "error": "请重新加载",
-            "paused": "可在托盘继续",
-            "unloaded": "请稍候",
-            "stopped": "请稍候",
-        }.get(self._state, "")
+        state = "unloaded" if self._state in ("stopped", "unloaded") else self._state
+        if state == "ready":
+            return tr("voicebar.hint.ready", trigger=self._trigger_label)
+        return tr(f"voicebar.hint.{state}")
 
     def _tooltip(self) -> str:
         if self._state == "ready":
-            return "按住鼠标左键或空格也能说话"
+            return tr("voicebar.tooltip.ready")
         return self._hint()
 
     def _tick(self) -> None:
@@ -401,27 +395,27 @@ class VoiceBar(QWidget):
 
         pressed = state == "listening"
         if pressed:
-            bg = QColor(theme.COLORS["voice_pressed"])
-            border = QColor(theme.COLORS["voice_pressed_border"])
-            fg = QColor("#FFFFFF")
-            subtle = QColor("#E6E6E6")
-            wave = QColor("#FFFFFF")
+            bg = QColor(theme.COLORS["voice_listening_bg"])
+            border = QColor(theme.COLORS["voice_listening_border"] if not self._hover else theme.COLORS["voice_listening_hover_border"])
+            fg = QColor(theme.COLORS["voice_listening_ink"])
+            subtle = QColor(theme.COLORS["voice_listening_subtle"])
+            wave = QColor(theme.COLORS["voice_listening_wave"])
         else:
             hovered = self._hover and state == "ready"
             bg = QColor(theme.COLORS["voice_idle_hover"] if hovered else theme.COLORS["voice_idle"])
-            border = QColor("#B6B6B6" if hovered else theme.COLORS["voice_idle_border"])
+            border = QColor(theme.COLORS["voice_idle_hover_border"] if hovered else theme.COLORS["voice_idle_border"])
             muted_state = state in ("paused", "unloaded", "stopped")
             fg = QColor(theme.COLORS["voice_idle_muted"] if muted_state else theme.COLORS["voice_idle_ink"])
             subtle = QColor(theme.COLORS["voice_idle_muted"] if muted_state else theme.COLORS["voice_idle_hint"])
             active_busy = state in ("ready", "recognizing", "loading")
-            wave = QColor("#6B6B6B" if active_busy else "#858585")
+            wave = QColor(theme.COLORS["voice_idle_wave_active"] if active_busy else theme.COLORS["voice_idle_wave"])
 
         painter.setPen(QPen(border, 1.0))
         painter.setBrush(bg)
         painter.drawRoundedRect(rect, 7.0, 7.0)
         if self.hasFocus():
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QColor("#BDBDBD") if pressed else QColor("#5A5A5A"), 1.0))
+            painter.setPen(QPen(QColor(theme.COLORS["voice_listening_hover_border"] if pressed else theme.COLORS["voice_key_border"]), 1.0))
             painter.drawRoundedRect(rect.adjusted(1.5, 1.5, -1.5, -1.5), 6.0, 6.0)
 
         cy = h / 2.0
@@ -437,26 +431,26 @@ class VoiceBar(QWidget):
             pm = theme.icon_pixmap(icon_name, fg.name(), 16, 2.0)
             painter.drawPixmap(14, int(cy - 8), 16, 16, pm)
 
-        font = QFont("Microsoft YaHei UI", 10)
-        font.setWeight(QFont.Weight.DemiBold)
+        font = theme.ui_font(10, 600)
         painter.setFont(font)
         painter.setPen(fg)
-        title = self._LABELS.get(state, "")
-        title_rect = QRectF(38.0, 0.0, 118.0, h)
+        title = tr(f"voicebar.label.{state}")
+        title_w = float(QFontMetrics(font).horizontalAdvance(title)) + 4.0
+        title_rect = QRectF(38.0, 0.0, title_w, h)
         painter.drawText(title_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
 
         # Right-aligned hint.
         hint = self._hint()
-        small = QFont("Microsoft YaHei UI", 9)
+        small = theme.ui_font(9)
         painter.setFont(small)
-        painter.setPen(QColor("#F2F2F2") if pressed else subtle)
+        painter.setPen(subtle)
         metrics = QFontMetrics(small)
         hint_w = float(metrics.horizontalAdvance(hint)) + 2.0
         hint_left = w - 14.0 - hint_w
         painter.drawText(QRectF(hint_left, 0.0, hint_w, h), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, hint)
 
         # Long, quiet waveform rail between the label and the hint.
-        wave_left = 164.0
+        wave_left = max(164.0, 38.0 + title_w + 12.0)
         wave_right = hint_left - 16.0
         if wave_right - wave_left > 36.0:
             self._paint_wave(painter, wave_left, wave_right, cy, state, wave)
@@ -582,9 +576,9 @@ class Toast(QLabel):
         if not message:
             return
         palette = {
-            "info": ("#202020", "#FAFAFA", "#202020"),
-            "success": ("#FFFFFF", "#181818", "#BDBDBD"),
-            "error": ("#111111", "#FFFFFF", "#000000"),
+            "info": (theme.COLORS["toast_bg"], theme.COLORS["toast_fg"], theme.COLORS["toast_border"]),
+            "success": (theme.COLORS["toast_success_bg"], theme.COLORS["toast_success_fg"], theme.COLORS["toast_success_border"]),
+            "error": (theme.COLORS["toast_error_bg"], theme.COLORS["toast_error_fg"], theme.COLORS["toast_error_border"]),
         }
         bg, fg, border = palette.get(kind, palette["info"])
         self.setStyleSheet(
@@ -752,12 +746,12 @@ class HistoryItem(QFrame):
             date_text = date_text[5:10]
         clock_label = QLabel(clock_text or "—")
         clock_label.setObjectName("historyTime")
-        date_label = QLabel(date_text or "本地")
+        date_label = QLabel(date_text or tr("history.local"))
         date_label.setObjectName("historyDate")
         time_col.addWidget(clock_label, 0, Qt.AlignmentFlag.AlignLeft)
         time_col.addWidget(date_label, 0, Qt.AlignmentFlag.AlignLeft)
         if latest:
-            badge = QLabel("最新")
+            badge = QLabel(tr("history.latest"))
             badge.setObjectName("latestChip")
             badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
             badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -771,7 +765,9 @@ class HistoryItem(QFrame):
         text_col.setSpacing(2)
         self._text_label: ElidedLabel | None = None
         if self._audio_only and recording is not None:
-            audio_label = QLabel(f"仅录音 · {format_duration(recording.duration)}")
+            audio_label = QLabel(
+                tr("history.audio_only", duration=format_duration(recording.duration))
+            )
             audio_label.setObjectName("audioOnlyText")
             audio_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             text_col.addWidget(audio_label)
@@ -793,9 +789,9 @@ class HistoryItem(QFrame):
         if not self._audio_only and (not_delivered or entry.get("_demo")):
             meta_bits = []
             if not_delivered:
-                meta_bits.append("未自动输入")
+                meta_bits.append(tr("history.not_delivered"))
             if entry.get("_demo"):
-                meta_bits.append("示例数据")
+                meta_bits.append(tr("history.demo"))
             meta_label = QLabel(" · ".join(meta_bits))
             meta_label.setObjectName("notDelivered")
             text_col.addWidget(meta_label, 0, Qt.AlignmentFlag.AlignLeft)
@@ -808,7 +804,7 @@ class HistoryItem(QFrame):
         actions.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self._expand_btn: QPushButton | None = None
         if self.audio_path is not None and recording is not None:
-            play_btn = QPushButton("播放")
+            play_btn = QPushButton(tr("history.play"))
             play_btn.setObjectName("ghostButton")
             play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             play_btn.setIconSize(QSize(14, 14))
@@ -820,27 +816,27 @@ class HistoryItem(QFrame):
             self.set_playing(playing)
 
         if self._is_long and not self._audio_only:
-            self._expand_btn = QPushButton("展开全文")
+            self._expand_btn = QPushButton(tr("history.expand"))
             self._expand_btn.setObjectName("linkButton")
             self._expand_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self._expand_btn.clicked.connect(self._toggle_expanded)
             actions.addWidget(self._expand_btn)
 
         if not self._audio_only:
-            copy_btn = QPushButton("复制")
+            copy_btn = QPushButton(tr("history.copy"))
             copy_btn.setObjectName("ghostButton")
-            copy_btn.setIcon(theme.icon("copy", "#333333", 14))
+            copy_btn.setIcon(theme.icon("copy", theme.COLORS["secondary"], 14))
             copy_btn.setIconSize(QSize(14, 14))
             copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             copy_btn.clicked.connect(lambda: self.copy_requested.emit(self._text))
             actions.addWidget(copy_btn)
 
-            again_btn = QPushButton("重新输入")
+            again_btn = QPushButton(tr("history.retype"))
             again_btn.setObjectName("ghostButton")
-            again_btn.setIcon(theme.icon("pen", "#333333", 14))
+            again_btn.setIcon(theme.icon("pen", theme.COLORS["secondary"], 14))
             again_btn.setIconSize(QSize(14, 14))
             again_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            again_btn.setToolTip("输入到当前窗口")
+            again_btn.setToolTip(tr("history.tip.type_active"))
             again_btn.clicked.connect(lambda: self.redeliver_requested.emit(self._text))
             actions.addWidget(again_btn)
         outer.addLayout(actions)
@@ -848,7 +844,7 @@ class HistoryItem(QFrame):
         duration = float(entry.get("duration", 0.0) or 0.0)
         elapsed = float(entry.get("elapsed", 0.0) or 0.0)
         if duration or elapsed:
-            self.setToolTip(f"音频 {duration:.1f}s · 识别 {elapsed:.2f}s")
+            self.setToolTip(tr("history.tip.stats", duration=duration, elapsed=elapsed))
 
     def is_expanded(self) -> bool:
         return self._expanded
@@ -858,15 +854,15 @@ class HistoryItem(QFrame):
             self._playing = False
             return
         self._playing = bool(playing)
-        self._play_btn.setText("停止" if self._playing else "播放")
+        self._play_btn.setText(tr("history.stop") if self._playing else tr("history.play"))
         self._play_btn.setIcon(
             theme.icon(
                 "stop" if self._playing else "play",
-                "#FFFFFF" if self._playing else "#333333",
+                theme.COLORS["on_primary"] if self._playing else theme.COLORS["secondary"],
                 14,
             )
         )
-        self._play_btn.setToolTip("停止播放" if self._playing else "播放这段录音")
+        self._play_btn.setToolTip(tr("history.tip.stop") if self._playing else tr("history.tip.play"))
         self._play_btn.setProperty("playing", "true" if self._playing else "false")
         self._play_btn.style().unpolish(self._play_btn)
         self._play_btn.style().polish(self._play_btn)
@@ -879,7 +875,7 @@ class HistoryItem(QFrame):
         if self._text_label is not None:
             self._text_label.set_expanded(self._expanded)
         if self._expand_btn is not None:
-            self._expand_btn.setText("收起" if self._expanded else "展开全文")
+            self._expand_btn.setText(tr("history.collapse") if self._expanded else tr("history.expand"))
         self.updateGeometry()
 
 

@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .i18n import detect_ui_language, normalize_language, recognition_label, output_label
 from .trigger_spec import DEFAULT_TRIGGER, canonical_trigger, is_preset
 
 log = logging.getLogger(__name__)
@@ -27,13 +28,24 @@ OUTPUT_MODES: dict[str, str] = {
     "direct": "直接输入",
     "paste": "剪贴板粘贴",
 }
+THEMES = ("light", "dark")
 MAX_HISTORY = 200
+
+
+def language_label(key: str, ui_language: str = "zh") -> str:
+    return recognition_label(key, ui_language)
+
+
+def output_mode_label(key: str, ui_language: str = "zh") -> str:
+    return output_label(key, ui_language)
 
 
 @dataclass
 class AppConfig:
     trigger: str = DEFAULT_TRIGGER
     custom_triggers: list[str] = field(default_factory=lambda: [DEFAULT_TRIGGER])
+    ui_language: str = field(default_factory=detect_ui_language)
+    theme: str = "light"
     language: str = "auto"
     output_mode: str = "direct"
     strip_end_punctuation: bool = True
@@ -101,6 +113,10 @@ def normalize_config(raw: Any) -> AppConfig:
     if not is_preset(cfg.trigger) and cfg.trigger not in custom:
         custom.append(cfg.trigger)
     cfg.custom_triggers = custom
+    ui_language = normalize_language(raw.get("ui_language"))
+    cfg.ui_language = ui_language or detect_ui_language()
+    if raw.get("theme") in THEMES:
+        cfg.theme = raw["theme"]
     language = raw.get("language")
     if language in LANGUAGES:
         cfg.language = language

@@ -26,9 +26,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import __app_name__, __tagline__, __version__
-from ..config import LANGUAGES, OUTPUT_MODES
+from .. import __version__
+from ..config import LANGUAGES, OUTPUT_MODES, THEMES
 from ..controller import AppController
+from ..i18n import UI_LANGUAGES, current_language, normalize_language, output_label, recognition_label, set_language, tr
 from ..paths import AppPaths
 from ..playback import PlaybackError, WavPlayer
 from ..postprocess import parse_hotwords, parse_rules
@@ -45,30 +46,26 @@ from .widgets import HistoryItem, NavButton, ToggleSwitch, Toast, TriggerChip, V
 log = logging.getLogger(__name__)
 
 # Sidebar order is also the stack order.  Voice settings is the first screen.
-PAGE_META = [
-    ("语音设置", "唤醒键、识别与输出"),
-    ("听写历史", "本机记录，可复制、重新输入；文字保留最近 200 条，录音单独留存"),
-    ("热词与规则", "热词纠错与固定写法"),
-    ("关于语落", "版本与本机文件"),
-]
-
-# All neutral.  While listening the status pill and voice key invert to near-black.
-STATE_META = {
-    "ready": ("准备就绪", "#1A1A1A"),
-    "listening": ("正在聆听", "#FFFFFF"),
-    "recognizing": ("正在识别", "#4A4A4A"),
-    "loading": ("模型加载中", "#8A8A8A"),
-    "error": ("引擎未就绪", "#1A1A1A"),
-    "paused": ("已暂停听写", "#9A9A9A"),
-    "unloaded": ("引擎未启动", "#9A9A9A"),
-    "stopped": ("引擎未启动", "#9A9A9A"),
+PAGE_KEYS = ("settings", "history", "hotwords", "about")
+STATE_KEYS = ("ready", "listening", "recognizing", "loading", "error", "paused", "unloaded", "stopped")
+_STATE_DOTS = {
+    "ready": "primary",
+    "listening": "voice_listening_ink",
+    "recognizing": "muted",
+    "loading": "faint",
+    "error": "primary",
+    "paused": "faint",
+    "unloaded": "faint",
+    "stopped": "faint",
 }
+_LANGUAGE_NAMES = {"zh": "简体中文", "en": "English"}
 
 
 def _hline() -> QFrame:
     line = QFrame()
     line.setFixedHeight(1)
-    line.setStyleSheet("background:#E4E4E4; border:none;")
+    line.setObjectName("hline")
+    line.setStyleSheet(f"background:{theme.COLORS['border']}; border:none;")
     return line
 
 
@@ -92,7 +89,7 @@ def _guide_rows(rows: list[tuple[str, str]]) -> QFrame:
     grid.setColumnStretch(1, 1)
     for index, (tag, text) in enumerate(rows):
         marker = _label(tag, "guideLabel")
-        marker.setFixedWidth(32)
+        marker.setFixedWidth(58 if current_language() == "en" else 32)
         marker.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         body = _label(text, "guideText")
         body.setTextFormat(Qt.TextFormat.PlainText)
@@ -112,7 +109,7 @@ def _button(
     btn.setObjectName(object_name)
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
     if icon_name:
-        color = icon_color or theme.COLORS["primary"]
+        color = icon_color or theme.COLORS["secondary"]
         btn.setIcon(theme.icon(icon_name, color, 16))
         btn.setIconSize(QSize(16, 16))
     if tooltip:
@@ -125,6 +122,11 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.c = controller
         self.paths = paths
+        initial = controller.config
+        set_language(normalize_language(initial.ui_language) or "zh")
+        theme.set_theme(initial.theme if initial.theme in THEMES else "light")
+        self._ui_language = current_language()
+        self._ui_theme = theme.current_theme()
         self._quitting = False
         self._tray_hint_shown = False
         self._syncing = False
@@ -134,13 +136,54 @@ class MainWindow(QMainWindow):
         self._current_page = 0
         self._playing_path: str | None = None
         self._open_audio_button: QPushButton | None = None
+        self._tray: QSystemTrayIcon | None = None
+        self._tray_menu: QMenu | None = None
+        self._tray_toggle: QAction | None = None
+        self._tray_recent: QAction | None = None
+        self._prefs_scheduled = False
         self.history_rows: list[HistoryItem] = []
 
-        self.setWindowTitle(f"{__app_name__} · {__tagline__}")
+        self._apply_app_style()
         self.setWindowIcon(theme.brand_icon())
         self.resize(1140, 770)
         self.setMinimumSize(1000, 680)
 
+        self._hud = Hud(controller)
+        self._hud.set_enabled(bool(initial.show_hud))
+        self._player = WavPlayer(self)
+        self._player.finished.connect(self._on_playback_finished)
+        self._meter_timer = QTimer(self)
+        self._meter_timer.setInterval(40)
+        self._meter_timer.timeout.connect(self._update_meter)
+
+        self._build_interface()
+
+        controller.state_changed.connect(self._on_state_changed)
+        controller.error_changed.connect(self._on_error_changed)
+        controller.notice.connect(self._on_notice)
+        controller.result_ready.connect(self._on_result)
+        controller.history_changed.connect(self._rebuild_history)
+        controller.config_changed.connect(self._on_config_changed)
+        controller.bridge.captured.connect(self._on_trigger_captured)
+        controller.bridge.capture_cancelled.connect(self._on_trigger_capture_cancelled)
+
+        self._build_tray()
+        self._render_state(controller.current_state())
+
+    def _apply_app_style(self) -> None:
+        app = QApplication.instance()
+        if app is not None:
+            app.setFont(theme.ui_font(10))
+            app.setStyleSheet(theme.stylesheet())
+        self.setWindowTitle(tr("brand.window_title"))
+
+    def _build_interface(self) -> None:
+        """Build every visible widget from the active language and theme."""
+        self._custom_rendered = None
+        self._trigger_buttons = {}
+        self._custom_trigger_buttons = {}
+        self._open_audio_button = None
+        self._capturing_trigger = False
         root = QFrame()
         root.setObjectName("root")
         self.setCentralWidget(root)
@@ -165,28 +208,10 @@ class MainWindow(QMainWindow):
         root_layout.addWidget(self._content, 1)
 
         self._toast = Toast(root)
-        self._hud = Hud(controller)
-        self._hud.set_enabled(bool(controller.config.show_hud))
-        self._meter_timer = QTimer(self)
-        self._meter_timer.setInterval(40)
-        self._meter_timer.timeout.connect(self._update_meter)
-        self._player = WavPlayer(self)
-        self._player.finished.connect(self._on_playback_finished)
-        self._build_tray()
-
-        controller.state_changed.connect(self._on_state_changed)
-        controller.error_changed.connect(self._on_error_changed)
-        controller.notice.connect(self._on_notice)
-        controller.result_ready.connect(self._on_result)
-        controller.history_changed.connect(self._rebuild_history)
-        controller.config_changed.connect(self._on_config_changed)
-        controller.bridge.captured.connect(self._on_trigger_captured)
-        controller.bridge.capture_cancelled.connect(self._on_trigger_capture_cancelled)
-
         self._load_config_into_ui()
         self._rebuild_history()
-        self._select_page(0)
-        self._render_state(controller.current_state())
+        self._select_page(self._current_page)
+        self._render_state(self.c.current_state())
 
     # ======================================================================
     # Sidebar
@@ -194,7 +219,7 @@ class MainWindow(QMainWindow):
     def _build_sidebar(self) -> QFrame:
         side = QFrame()
         side.setObjectName("sidebar")
-        side.setFixedWidth(184)
+        side.setFixedWidth(208 if self._ui_language == "en" else 184)
         layout = QVBoxLayout(side)
         layout.setContentsMargins(16, 20, 16, 16)
         layout.setSpacing(4)
@@ -207,8 +232,9 @@ class MainWindow(QMainWindow):
         brand.addWidget(mark)
         names = QVBoxLayout()
         names.setSpacing(0)
-        names.addWidget(_label("语落", "brandTitle"))
-        names.addWidget(_label("YULUO · 本地听写", "brandSub"))
+        names.addWidget(_label(tr("brand.name"), "brandTitle"))
+        brand_sub = f"YULUO · {tr('brand.sub')}" if self._ui_language == "zh" else tr("brand.sub")
+        names.addWidget(_label(brand_sub, "brandSub"))
         brand.addLayout(names, 1)
         layout.addLayout(brand)
         layout.addSpacing(26)
@@ -217,13 +243,14 @@ class MainWindow(QMainWindow):
         self._nav_group.setExclusive(True)
         self._nav_buttons: list[NavButton] = []
         nav_specs = [
-            ("语音设置", "sliders"),
-            ("听写历史", "history"),
-            ("热词与规则", "hotword"),
-            ("关于语落", "info"),
+            ("nav.settings", "sliders"),
+            ("nav.history", "history"),
+            ("nav.hotwords", "hotword"),
+            ("nav.about", "info"),
         ]
-        for index, (text, icon_name) in enumerate(nav_specs):
-            btn = NavButton(text, icon_name)
+        for index, (text_key, icon_name) in enumerate(nav_specs):
+            # A single ampersand is a Qt shortcut marker; draw it literally.
+            btn = NavButton(tr(text_key).replace("&", "&&"), icon_name)
             btn.setObjectName("navButton")
             self._nav_group.addButton(btn, index)
             self._nav_buttons.append(btn)
@@ -236,8 +263,8 @@ class MainWindow(QMainWindow):
         line.setFixedHeight(1)
         layout.addWidget(line)
         layout.addSpacing(8)
-        layout.addWidget(_label("本地运行 · 单进程", "sideFooterStrong"))
-        layout.addWidget(_label("SenseVoice · 离线可用", "sideFooter"))
+        layout.addWidget(_label(tr("sidebar.local"), "sideFooterStrong"))
+        layout.addWidget(_label(tr("sidebar.offline"), "sideFooter"))
         layout.addWidget(_label(f"v{__version__}", "sideFooter"))
         return side
 
@@ -249,7 +276,7 @@ class MainWindow(QMainWindow):
         header.setSpacing(12)
         titles = QVBoxLayout()
         titles.setSpacing(1)
-        self.page_title = _label("语音设置", "pageTitle")
+        self.page_title = _label(tr("page.settings.title"), "pageTitle")
         self.page_subtitle = _label("", "pageSubtitle", wrap=True)
         titles.addWidget(self.page_title)
         titles.addWidget(self.page_subtitle)
@@ -264,7 +291,7 @@ class MainWindow(QMainWindow):
         pill_layout.setSpacing(6)
         self._pill_dot = QLabel()
         self._pill_dot.setFixedSize(6, 6)
-        self._pill_text = _label("准备就绪", "statusPillText")
+        self._pill_text = _label(tr("status.ready"), "statusPillText")
         pill_layout.addWidget(self._pill_dot)
         pill_layout.addWidget(self._pill_text)
         header.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -277,17 +304,17 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(12, 9, 10, 9)
         layout.setSpacing(10)
         icon = QLabel()
-        icon.setPixmap(theme.icon_pixmap("info", "#444444", 19, 2.0))
+        icon.setPixmap(theme.icon_pixmap("info", theme.COLORS["secondary"], 19, 2.0))
         icon.setFixedSize(19, 19)
         layout.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
         texts = QVBoxLayout()
         texts.setSpacing(1)
-        texts.addWidget(_label("识别引擎没能启动", "errorTitle"))
+        texts.addWidget(_label(tr("error.title"), "errorTitle"))
         self._error_body = _label("", "errorBody", wrap=True)
         self._error_body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         texts.addWidget(self._error_body)
         layout.addLayout(texts, 1)
-        retry = _button("重试加载", "secondaryButton", "refresh")
+        retry = _button(tr("error.retry"), "secondaryButton", "refresh")
         retry.clicked.connect(self._retry_engine)
         layout.addWidget(retry, 0, Qt.AlignmentFlag.AlignVCenter)
         self._error_banner.hide()
@@ -331,7 +358,7 @@ class MainWindow(QMainWindow):
             scan_recordings(self.paths.audio_dir),
         )
         if not rows:
-            empty = _label("还没有听写记录。按住唤醒键说一句，文字会留在这里。", "emptyState")
+            empty = _label(tr("history.empty"), "emptyState")
             empty.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             self._history_layout.addWidget(empty)
             self._history_layout.addStretch(1)
@@ -378,7 +405,7 @@ class MainWindow(QMainWindow):
             self._player.play(path, duration)
         except PlaybackError as exc:
             log.warning("录音播放失败: %s", exc)
-            self._toast.show_message("这条录音暂时无法播放，文件可能已被移动或损坏。", "error", 3200)
+            self._toast.show_message(tr("history.playback_failed"), "error", 3200)
             self._rebuild_history()
             return
         self._playing_path = path
@@ -408,28 +435,28 @@ class MainWindow(QMainWindow):
         hot = QVBoxLayout(hot_card)
         hot.setContentsMargins(18, 16, 18, 14)
         hot.setSpacing(7)
-        hot.addWidget(_label("热词库", "cardHeading"))
-        hot.addWidget(_label("让人名、品牌和术语更容易听对", "muted"))
+        hot.addWidget(_label(tr("hotword.title"), "cardHeading"))
+        hot.addWidget(_label(tr("hotword.subtitle"), "muted"))
         hot.addWidget(
             _guide_rows(
                 [
-                    ("写法", "每行一个词"),
-                    ("变体", "不同写法或读音用 | 分隔"),
-                    ("注释", "# 开头，不参与识别"),
-                    ("说明", "只提高准确率，不保证命中"),
+                    (tr("hotword.guide.format.label"), tr("hotword.guide.format.value")),
+                    (tr("hotword.guide.variant.label"), tr("hotword.guide.variant.value")),
+                    (tr("hotword.guide.note.label"), tr("hotword.guide.note.value")),
+                    (tr("hotword.guide.limit.label"), tr("hotword.guide.limit.value")),
                 ]
             )
         )
         self.hot_editor = QPlainTextEdit()
-        self.hot_editor.setPlaceholderText("语落\n# 注释\nCapsWriter\n阿尼亚 | 阿尼娅")
+        self.hot_editor.setPlaceholderText(tr("hotword.placeholder"))
         self.hot_editor.setMinimumHeight(180)
         self.hot_editor.setTabChangesFocus(True)
         hot.addWidget(self.hot_editor, 1)
         hot_footer = QHBoxLayout()
         hot_footer.setSpacing(10)
-        hot_footer.addWidget(_label("保存后，下一句话生效", "faint"), 0, Qt.AlignmentFlag.AlignVCenter)
+        hot_footer.addWidget(_label(tr("hotword.footer"), "faint"), 0, Qt.AlignmentFlag.AlignVCenter)
         hot_footer.addStretch(1)
-        hot_save = _button("保存热词", "primaryButton", "check", "#FFFFFF")
+        hot_save = _button(tr("hotword.save"), "primaryButton", "check", theme.COLORS["on_primary"])
         hot_save.clicked.connect(self._save_hotwords)
         hot_footer.addWidget(hot_save)
         hot.addLayout(hot_footer)
@@ -441,28 +468,28 @@ class MainWindow(QMainWindow):
         rule = QVBoxLayout(rule_card)
         rule.setContentsMargins(18, 16, 18, 14)
         rule.setSpacing(7)
-        rule.addWidget(_label("替换规则", "cardHeading"))
-        rule.addWidget(_label("把识别结果改成指定写法", "muted"))
+        rule.addWidget(_label(tr("rule.title"), "cardHeading"))
+        rule.addWidget(_label(tr("rule.subtitle"), "muted"))
         rule.addWidget(
             _guide_rows(
                 [
-                    ("写法", "查找 = 替换，等号两边各留一个空格"),
-                    ("顺序", "从上到下，匹配即替换"),
-                    ("正则", "查找内容可用正则表达式"),
-                    ("注释", "# 开头，不参与识别"),
+                    (tr("rule.guide.format.label"), tr("rule.guide.format.value")),
+                    (tr("rule.guide.order.label"), tr("rule.guide.order.value")),
+                    (tr("rule.guide.regex.label"), tr("rule.guide.regex.value")),
+                    (tr("rule.guide.note.label"), tr("rule.guide.note.value")),
                 ]
             )
         )
         self.rule_editor = QPlainTextEdit()
-        self.rule_editor.setPlaceholderText("毫安时 = mAh\n# 注释\n赫兹 = Hz\n语落\\s*语音 = 语落语音")
+        self.rule_editor.setPlaceholderText(tr("rule.placeholder"))
         self.rule_editor.setMinimumHeight(180)
         self.rule_editor.setTabChangesFocus(True)
         rule.addWidget(self.rule_editor, 1)
         rule_footer = QHBoxLayout()
         rule_footer.setSpacing(10)
-        rule_footer.addWidget(_label("保存后，下一句话生效", "faint"), 0, Qt.AlignmentFlag.AlignVCenter)
+        rule_footer.addWidget(_label(tr("rule.footer"), "faint"), 0, Qt.AlignmentFlag.AlignVCenter)
         rule_footer.addStretch(1)
-        rule_save = _button("保存规则", "primaryButton", "check", "#FFFFFF")
+        rule_save = _button(tr("rule.save"), "primaryButton", "check", theme.COLORS["on_primary"])
         rule_save.clicked.connect(self._save_rules)
         rule_footer.addWidget(rule_save)
         rule.addLayout(rule_footer)
@@ -477,11 +504,11 @@ class MainWindow(QMainWindow):
             self.c.apply_hotwords(text)
         except Exception as exc:
             log.exception("保存热词失败")
-            self._toast.show_message(f"热词保存失败：{exc}", "error", 4200)
+            self._toast.show_message(tr("hotword.save_failed", error=exc), "error", 4200)
             return
         # Normalise what the corrector actually accepted (comments/duplicates are skipped).
         plain_lines = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
-        self._toast.show_message(f"已保存 {len(plain_lines)} 行热词，下一句话生效。", "success")
+        self._toast.show_message(tr("hotword.saved", count=len(plain_lines)), "success")
 
     def _save_rules(self) -> None:
         text = self.rule_editor.toPlainText()
@@ -489,14 +516,14 @@ class MainWindow(QMainWindow):
             self.c.apply_rules(text)
         except Exception as exc:
             log.exception("保存规则失败")
-            self._toast.show_message(f"规则保存失败：{exc}", "error", 4200)
+            self._toast.show_message(tr("rule.save_failed", error=exc), "error", 4200)
             return
         accepted = []
         for line in parse_rules(text):
             parts = line.split(" = ")
             if len(parts) == 2:
                 accepted.append(line)
-        self._toast.show_message(f"已保存 {len(accepted)} 条替换规则，下一句话生效。", "success")
+        self._toast.show_message(tr("rule.saved", count=len(accepted)), "success")
 
     # ======================================================================
     # Settings page (default first screen): slim voice bar at the very top
@@ -521,6 +548,68 @@ class MainWindow(QMainWindow):
         self.voice_bar.hold_ended.connect(self.c.end_recording)
         layout.addWidget(self.voice_bar)
 
+        # --- language & appearance: one compact card between the voice bar and wake key ---
+        appearance_card = QFrame()
+        appearance_card.setObjectName("card")
+        appearance = QVBoxLayout(appearance_card)
+        appearance.setContentsMargins(18, 11, 18, 12)
+        appearance.setSpacing(8)
+        appearance.addWidget(_label(tr("settings.appearance.title"), "cardTitle"))
+        appearance_grid = QGridLayout()
+        appearance_grid.setContentsMargins(0, 0, 0, 0)
+        appearance_grid.setHorizontalSpacing(14)
+        appearance_grid.setVerticalSpacing(8)
+        row_label_width = 132 if self._ui_language == "en" else 76
+
+        lang_label = _label(tr("settings.appearance.language"), "triggerLabel")
+        lang_label.setFixedWidth(row_label_width)
+        lang_row = QHBoxLayout()
+        lang_row.setContentsMargins(0, 0, 0, 0)
+        lang_row.setSpacing(6)
+        self._ui_language_group = QButtonGroup(self)
+        self._ui_language_group.setExclusive(True)
+        self._ui_language_buttons: dict[str, QPushButton] = {}
+        for key in UI_LANGUAGES:
+            btn = QPushButton(_LANGUAGE_NAMES[key])
+            btn.setObjectName("chipButton")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setProperty("prefKey", key)
+            btn.setToolTip(tr("settings.appearance.language_tip"))
+            btn.clicked.connect(lambda checked=False, k=key: self._on_ui_language_clicked(k))
+            self._ui_language_group.addButton(btn)
+            self._ui_language_buttons[key] = btn
+            lang_row.addWidget(btn)
+        lang_row.addStretch(1)
+        appearance_grid.addWidget(lang_label, 0, 0, Qt.AlignmentFlag.AlignVCenter)
+        appearance_grid.addLayout(lang_row, 0, 1)
+
+        bg_label = _label(tr("settings.appearance.background"), "triggerLabel")
+        bg_label.setFixedWidth(row_label_width)
+        bg_row = QHBoxLayout()
+        bg_row.setContentsMargins(0, 0, 0, 0)
+        bg_row.setSpacing(6)
+        self._theme_group = QButtonGroup(self)
+        self._theme_group.setExclusive(True)
+        self._theme_palette_buttons: dict[str, QPushButton] = {}
+        for key in THEMES:
+            btn = QPushButton(tr(f"theme.{key}"))
+            btn.setObjectName("chipButton")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setProperty("prefKey", key)
+            btn.setToolTip(tr("settings.appearance.background_tip"))
+            btn.clicked.connect(lambda checked=False, k=key: self._on_theme_clicked(k))
+            self._theme_group.addButton(btn)
+            self._theme_palette_buttons[key] = btn
+            bg_row.addWidget(btn)
+        bg_row.addStretch(1)
+        appearance_grid.addWidget(bg_label, 1, 0, Qt.AlignmentFlag.AlignVCenter)
+        appearance_grid.addLayout(bg_row, 1, 1)
+        appearance_grid.setColumnStretch(1, 1)
+        appearance.addLayout(appearance_grid)
+        layout.addWidget(appearance_card)
+
         # --- input card ---
         input_card = QFrame()
         input_card.setObjectName("card")
@@ -532,7 +621,7 @@ class MainWindow(QMainWindow):
         # add button on the second. Only the active key is black.
         trigger_block = QVBoxLayout()
         trigger_block.setSpacing(6)
-        trigger_block.addWidget(_label("唤醒方式", "cardTitle"))
+        trigger_block.addWidget(_label(tr("settings.trigger.title"), "cardTitle"))
         self._preset_row_widget = QWidget()
         chip_row = QHBoxLayout(self._preset_row_widget)
         chip_row.setContentsMargins(0, 0, 0, 0)
@@ -540,7 +629,8 @@ class MainWindow(QMainWindow):
         self._trigger_group = QButtonGroup(self)
         self._trigger_group.setExclusive(True)
         self._trigger_buttons: dict[str, QPushButton] = {}
-        for key, label_text in TRIGGER_PRESETS.items():
+        for key in TRIGGER_PRESETS:
+            label_text = trigger_label(key)
             btn = QPushButton(label_text)
             btn.setObjectName("chipButton")
             btn.setCheckable(True)
@@ -557,7 +647,7 @@ class MainWindow(QMainWindow):
         custom_row = QHBoxLayout(self._custom_row_widget)
         custom_row.setContentsMargins(0, 0, 0, 0)
         custom_row.setSpacing(6)
-        custom_label = _label("自定义：", "triggerLabel")
+        custom_label = _label(tr("settings.trigger.custom"), "triggerLabel")
         custom_row.addWidget(custom_label, 0, Qt.AlignmentFlag.AlignVCenter)
         self._custom_chip_layout = QHBoxLayout()
         self._custom_chip_layout.setContentsMargins(0, 0, 0, 0)
@@ -569,11 +659,11 @@ class MainWindow(QMainWindow):
         self._add_trigger_button.setCheckable(True)
         self._add_trigger_button.setFixedSize(30, 30)
         self._add_trigger_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._add_trigger_button.setToolTip("添加自定义唤醒键")
-        self._add_trigger_button.setAccessibleName("添加自定义唤醒键")
+        self._add_trigger_button.setToolTip(tr("settings.trigger.add_tip"))
+        self._add_trigger_button.setAccessibleName(tr("settings.trigger.add_tip"))
         self._add_trigger_button.clicked.connect(self._on_add_trigger_clicked)
         self._custom_chip_layout.addWidget(self._add_trigger_button)
-        self._trigger_hint = _label("请按下新键，Esc 取消", "triggerHint")
+        self._trigger_hint = _label(tr("settings.trigger.capture_hint"), "triggerHint")
         self._trigger_hint.setVisible(False)
         custom_row.addWidget(self._trigger_hint, 0, Qt.AlignmentFlag.AlignVCenter)
         custom_row.addStretch(1)
@@ -586,30 +676,31 @@ class MainWindow(QMainWindow):
         two_cols.setSpacing(28)
         lang_col = QVBoxLayout()
         lang_col.setSpacing(5)
-        lang_col.addWidget(_label("识别语言", "cardTitle"))
+        lang_col.addWidget(_label(tr("settings.recognition.title"), "cardTitle"))
         self._language_combo = QComboBox()
-        for key, label_text in LANGUAGES.items():
-            self._language_combo.addItem(label_text, key)
+        for key in LANGUAGES:
+            self._language_combo.addItem(recognition_label(key, self._ui_language), key)
         self._language_combo.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._language_combo.setToolTip("不确定时保持自动识别")
+        self._language_combo.setToolTip(tr("settings.recognition.tip"))
         self._language_combo.currentIndexChanged.connect(self._on_language_changed)
         lang_col.addWidget(self._language_combo, 0, Qt.AlignmentFlag.AlignLeft)
         two_cols.addLayout(lang_col, 1)
 
         mode_col = QVBoxLayout()
         mode_col.setSpacing(5)
-        mode_col.addWidget(_label("输出方式", "cardTitle"))
+        mode_col.addWidget(_label(tr("settings.output.title"), "cardTitle"))
         mode_row = QHBoxLayout()
         mode_row.setSpacing(6)
         self._mode_group = QButtonGroup(self)
         self._mode_group.setExclusive(True)
         self._mode_buttons: dict[str, QPushButton] = {}
-        for key, label_text in OUTPUT_MODES.items():
+        for key in OUTPUT_MODES:
+            label_text = output_label(key, self._ui_language)
             btn = QPushButton(label_text)
             btn.setObjectName("chipButton")
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setToolTip("直接输入到当前光标位置" if key == "direct" else "写入剪贴板后粘贴")
+            btn.setToolTip(tr("settings.output.direct_tip") if key == "direct" else tr("settings.output.paste_tip"))
             btn.clicked.connect(lambda checked=False, k=key: self._on_mode_clicked(k))
             self._mode_group.addButton(btn)
             self._mode_buttons[key] = btn
@@ -626,13 +717,13 @@ class MainWindow(QMainWindow):
         behavior = QVBoxLayout(behavior_card)
         behavior.setContentsMargins(18, 12, 18, 12)
         behavior.setSpacing(7)
-        behavior.addWidget(_label("听写习惯", "cardTitle"))
+        behavior.addWidget(_label(tr("behavior.title"), "cardTitle"))
         self._toggles: dict[str, ToggleSwitch] = {}
         toggle_specs = [
-            ("strip_end_punctuation", "收起句末标点", "去掉句末多余的逗号和句号"),
-            ("save_records", "保存听写记录", "只写每日 Markdown，不影响听写历史"),
-            ("save_audio", "同时保存录音", "新听写另存 WAV，不随文字移除"),
-            ("show_hud", "录音时显示悬浮提示", "在屏幕下方显示聆听和识别状态"),
+            ("strip_end_punctuation", tr("behavior.strip.title"), tr("behavior.strip.desc")),
+            ("save_records", tr("behavior.records.title"), tr("behavior.records.desc")),
+            ("save_audio", tr("behavior.audio.title"), tr("behavior.audio.desc")),
+            ("show_hud", tr("behavior.hud.title"), tr("behavior.hud.desc")),
         ]
         for index, (key, title, desc) in enumerate(toggle_specs):
             if index > 0:
@@ -645,12 +736,12 @@ class MainWindow(QMainWindow):
             text_col.addWidget(_label(desc, "muted", wrap=True))
             row.addLayout(text_col, 1)
             if key == "save_audio":
-                self._open_audio_button = _button("打开录音文件夹", "secondaryButton", "folder")
-                self._open_audio_button.setToolTip("打开 data\\audio 录音文件夹")
+                self._open_audio_button = _button(tr("behavior.open_audio"), "secondaryButton", "folder")
+                self._open_audio_button.setToolTip(tr("behavior.open_audio_tip"))
                 self._open_audio_button.clicked.connect(self._open_audio_dir)
                 row.addWidget(self._open_audio_button, 0, Qt.AlignmentFlag.AlignVCenter)
             toggle = ToggleSwitch()
-            toggle.setToolTip(f"{title}：{desc}")
+            toggle.setToolTip(tr("behavior.toggle_tip", title=title, desc=desc))
             toggle.toggled.connect(lambda checked, k=key: self._on_toggle_changed(k, checked))
             self._toggles[key] = toggle
             row.addWidget(toggle, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -693,14 +784,14 @@ class MainWindow(QMainWindow):
         titles.setSpacing(3)
         name_row = QHBoxLayout()
         name_row.setSpacing(8)
-        name = _label(f"{__app_name__}  YuLuo", "aboutName")
+        name = _label(tr("about.name"), "aboutName")
         name_row.addWidget(name)
         version_chip = _label(f"v{__version__}", "chip")
         name_row.addWidget(version_chip, 0, Qt.AlignmentFlag.AlignVCenter)
         name_row.addStretch(1)
         titles.addLayout(name_row)
-        titles.addWidget(_label("按住说，松手成字。", "aboutTagline"))
-        intro = _label("本地听写工具，语音识别与记录都在本机完成。", "muted", wrap=True)
+        titles.addWidget(_label(tr("about.tagline"), "aboutTagline"))
+        intro = _label(tr("about.intro"), "muted", wrap=True)
         titles.addWidget(intro)
         top.addLayout(titles, 1)
         hero_layout.addLayout(top)
@@ -709,14 +800,14 @@ class MainWindow(QMainWindow):
         features = QHBoxLayout()
         features.setSpacing(20)
         for icon_name, title in [
-            ("shield", "完全本地，不上传"),
-            ("wave", "单进程，无后台服务"),
-            ("spark", "热词与规则可调"),
+            ("shield", tr("about.feature.local")),
+            ("wave", tr("about.feature.process")),
+            ("spark", tr("about.feature.words")),
         ]:
             item = QHBoxLayout()
             item.setSpacing(6)
             badge = QLabel()
-            badge.setPixmap(theme.icon_pixmap(icon_name, "#2A2A2A", 17, 2.0))
+            badge.setPixmap(theme.icon_pixmap(icon_name, theme.COLORS["secondary"], 17, 2.0))
             badge.setFixedSize(17, 17)
             item.addWidget(badge)
             item.addWidget(_label(title, "featureLabel"))
@@ -731,11 +822,11 @@ class MainWindow(QMainWindow):
         info_layout = QVBoxLayout(info_card)
         info_layout.setContentsMargins(18, 12, 18, 12)
         info_layout.setSpacing(6)
-        info_layout.addWidget(_label("本机文件", "cardTitle"))
-        data_row = self._path_row("数据与配置", self.paths.data_dir, self._open_data_dir)
+        info_layout.addWidget(_label(tr("about.files"), "cardTitle"))
+        data_row = self._path_row(tr("about.data"), self.paths.data_dir, self._open_data_dir)
         info_layout.addWidget(data_row)
         info_layout.addWidget(_hline())
-        model_row = self._path_row("语音模型", self.paths.models_dir, self._open_models_dir)
+        model_row = self._path_row(tr("about.model"), self.paths.models_dir, self._open_models_dir)
         info_layout.addWidget(model_row)
         layout.addWidget(info_card)
 
@@ -746,17 +837,17 @@ class MainWindow(QMainWindow):
         credit_layout.setContentsMargins(18, 12, 18, 12)
         credit_layout.setSpacing(7)
         credit_head = QHBoxLayout()
-        credit_head.addWidget(_label("致谢", "cardTitle"))
+        credit_head.addWidget(_label(tr("about.credits"), "cardTitle"))
         credit_head.addStretch(1)
         credit_layout.addLayout(credit_head)
         for name, desc in [
             (
                 "CapsWriter-Offline",
-                "Haujet Zhao 以 MIT 许可发布的离线语音听写开源项目；语落复用其识别引擎接口、热词纠错与规则替换思路。",
+                tr("about.credit.capswriter"),
             ),
             (
                 "SenseVoice-Small",
-                "FunAudioLLM 的语音识别模型；语落在本机运行其 ONNX 版本，完成语音转文字。",
+                tr("about.credit.sensevoice"),
             ),
         ]:
             credit_layout.addWidget(_label(name, "creditName"))
@@ -764,7 +855,7 @@ class MainWindow(QMainWindow):
             if name == "CapsWriter-Offline":
                 credit_layout.addWidget(_hline())
         credits = _label(
-            "各组件版权与许可见 THIRD_PARTY_NOTICES.md",
+            tr("about.license"),
             "faint",
         )
         credit_layout.addWidget(credits)
@@ -784,10 +875,10 @@ class MainWindow(QMainWindow):
         col.addWidget(_label(title, "muted"))
         value = QLabel(str(path))
         value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        value.setStyleSheet("color:#222222; font-size:12px;")
+        value.setStyleSheet(f"color:{theme.COLORS['body']}; font-size:12px;")
         col.addWidget(value)
         row.addLayout(col, 1)
-        btn = _button("打开文件夹", "secondaryButton", "folder")
+        btn = _button(tr("about.open_folder"), "secondaryButton", "folder")
         btn.clicked.connect(opener)
         row.addWidget(btn)
         return widget
@@ -796,7 +887,7 @@ class MainWindow(QMainWindow):
     # Navigation / config sync
     # ======================================================================
     def _select_page(self, index: int) -> None:
-        if index < 0 or index >= len(PAGE_META):
+        if index < 0 or index >= len(PAGE_KEYS):
             return
         target = int(index)
         previous = self._current_page
@@ -804,9 +895,9 @@ class MainWindow(QMainWindow):
             self._stop_playback()
         self._current_page = target
         self.stack.setCurrentIndex(self._current_page)
-        title, subtitle = PAGE_META[self._current_page]
-        self.page_title.setText(title)
-        self.page_subtitle.setText(subtitle)
+        key = PAGE_KEYS[self._current_page]
+        self.page_title.setText(tr(f"page.{key}.title"))
+        self.page_subtitle.setText(tr(f"page.{key}.subtitle"))
         self._toast.hide()
         for i, btn in enumerate(self._nav_buttons):
             btn.setChecked(i == self._current_page)
@@ -818,6 +909,10 @@ class MainWindow(QMainWindow):
         try:
             cfg = self.c.config
             self._refresh_trigger_buttons()
+            for btn in self._ui_language_buttons.values():
+                btn.setChecked(bool(btn.property("prefKey") == cfg.ui_language))
+            for btn in self._theme_palette_buttons.values():
+                btn.setChecked(bool(btn.property("prefKey") == cfg.theme))
             idx = self._language_combo.findData(cfg.language)
             if idx >= 0:
                 self._language_combo.setCurrentIndex(idx)
@@ -849,7 +944,7 @@ class MainWindow(QMainWindow):
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setProperty("triggerKey", key)
-            btn.setToolTip("点击切换为当前唤醒键")
+            btn.setToolTip(tr("settings.trigger.switch_tip"))
             btn.clicked.connect(lambda checked=False, k=key: self._on_trigger_clicked(k))
             btn.remove_requested.connect(lambda k=key: self._on_remove_trigger_requested(k))
             self._trigger_group.addButton(btn)
@@ -881,7 +976,7 @@ class MainWindow(QMainWindow):
             return
         if not self.c.trigger.begin_capture():
             self._refresh_trigger_buttons()
-            self._toast.show_message("唤醒键暂时不可用，请稍后再试。", "error", 2200)
+            self._toast.show_message(tr("settings.trigger.unavailable"), "error", 2200)
             return
         self._custom_before_capture = tuple(self.c.config.custom_triggers)
         self._capturing_trigger = True
@@ -896,7 +991,7 @@ class MainWindow(QMainWindow):
         self.c.set_trigger(key)
         self._refresh_trigger_buttons()
         self._render_state(self.c.current_state())
-        self._toast.show_message(f"唤醒方式已改为「{trigger_label(key)}」。", "success", 2200)
+        self._toast.show_message(tr("settings.trigger.changed", label=trigger_label(key)), "success", 2200)
 
     def _on_trigger_captured(self, trigger: str) -> None:
         self._capturing_trigger = False
@@ -904,11 +999,11 @@ class MainWindow(QMainWindow):
         self._render_state(self.c.current_state())
         label = trigger_label(trigger)
         if is_preset(trigger):
-            message = f"已选择预设键「{label}」。"
+            message = tr("settings.trigger.selected_preset", label=label)
         elif trigger not in self._custom_before_capture:
-            message = f"已添加自定义键「{label}」，当前已启用。"
+            message = tr("settings.trigger.added_custom", label=label)
         else:
-            message = f"已切换到自定义键「{label}」。"
+            message = tr("settings.trigger.switched_custom", label=label)
         self._toast.show_message(message, "success", 2400)
 
     def _on_trigger_capture_cancelled(self) -> None:
@@ -927,7 +1022,7 @@ class MainWindow(QMainWindow):
         was_active = key == cfg.trigger
         remaining = [k for k in cfg.custom_triggers if k != key]
         if was_active and not remaining:
-            self._toast.show_message("先切换到其他唤醒键，再删除它。", "error", 2600)
+            self._toast.show_message(tr("settings.trigger.remove_first"), "error", 2600)
             return
         if self._capturing_trigger:
             self._capturing_trigger = False
@@ -935,14 +1030,18 @@ class MainWindow(QMainWindow):
         label = trigger_label(key)
         if not self.c.remove_custom_trigger(key):
             self._refresh_trigger_buttons()
-            self._toast.show_message("先切换到其他唤醒键，再删除它。", "error", 2600)
+            self._toast.show_message(tr("settings.trigger.remove_first"), "error", 2600)
             return
         self._refresh_trigger_buttons()
         self._render_state(self.c.current_state())
         if was_active:
-            message = f"已删除「{label}」，唤醒键改为「{trigger_label(self.c.config.trigger)}」。"
+            message = tr(
+                "settings.trigger.removed_active",
+                label=label,
+                next=trigger_label(self.c.config.trigger),
+            )
         else:
-            message = f"已删除自定义键「{label}」。"
+            message = tr("settings.trigger.removed_inactive", label=label)
         self._toast.show_message(message, "success", 2400)
 
     def _on_language_changed(self, index: int) -> None:
@@ -951,34 +1050,74 @@ class MainWindow(QMainWindow):
         key = self._language_combo.itemData(index)
         if key:
             self.c.update_setting(language=key)
-            self._toast.show_message("识别语言已保存，下一句话生效。", "success", 2000)
+            self._toast.show_message(tr("settings.recognition.saved"), "success", 2000)
 
     def _on_mode_clicked(self, key: str) -> None:
         if self._syncing:
             return
         self.c.update_setting(output_mode=key)
-        self._toast.show_message(f"输出方式已改为「{OUTPUT_MODES.get(key, key)}」。", "success", 2200)
+        self._toast.show_message(tr("settings.output.changed", mode=output_label(key)), "success", 2200)
 
     def _on_toggle_changed(self, key: str, checked: bool) -> None:
         if self._syncing:
             return
         value = bool(checked)
         self.c.update_setting(**{key: value})
-        self._toast.show_message("设置已保存。", "success", 1800)
+        self._toast.show_message(tr("settings.saved"), "success", 1800)
+
+    def _on_ui_language_clicked(self, key: str) -> None:
+        if self._syncing:
+            return
+        normalized = normalize_language(key)
+        if normalized is None or normalized == self.c.config.ui_language:
+            return
+        self.c.update_setting(ui_language=normalized)
+
+    def _on_theme_clicked(self, key: str) -> None:
+        if self._syncing or key not in THEMES or key == self.c.config.theme:
+            return
+        self.c.update_setting(theme=key)
+
+    def _schedule_preferences_apply(self) -> None:
+        if self._prefs_scheduled:
+            return
+        self._prefs_scheduled = True
+        QTimer.singleShot(0, self._apply_preferences_now)
+
+    def _apply_preferences_now(self) -> None:
+        """Rebuild the window in place when UI language or theme changes."""
+        self._prefs_scheduled = False
+        if self._quitting:
+            return
+        cfg = self.c.config
+        new_language = normalize_language(cfg.ui_language) or "zh"
+        new_theme = cfg.theme if cfg.theme in THEMES else "light"
+        if new_language == self._ui_language and new_theme == self._ui_theme:
+            return
+        if self._capturing_trigger:
+            self._capturing_trigger = False
+            self.c.trigger.cancel_capture()
+        self._stop_playback()
+        self._hud.hide_hud()
+        set_language(new_language)
+        theme.set_theme(new_theme)
+        self._ui_language = current_language()
+        self._ui_theme = theme.current_theme()
+        self._apply_app_style()
+        self._rebuild_tray()
+        self._build_interface()
+        self._render_state(self.c.current_state())
 
     def _on_config_changed(self) -> None:
         # If config was changed elsewhere, keep controls in sync without firing handlers.
-        self._syncing = True
-        try:
-            cfg = self.c.config
-            self._refresh_trigger_buttons()
-            for key, btn in self._mode_buttons.items():
-                btn.setChecked(key == cfg.output_mode)
-            for key, toggle in self._toggles.items():
-                toggle.setChecked(bool(getattr(cfg, key)))
-        finally:
-            self._syncing = False
+        cfg = self.c.config
+        self._load_config_into_ui()
         self._hud.set_enabled(bool(cfg.show_hud))
+        new_language = normalize_language(cfg.ui_language) or "zh"
+        new_theme = cfg.theme if cfg.theme in THEMES else "light"
+        if new_language != self._ui_language or new_theme != self._ui_theme:
+            self._schedule_preferences_apply()
+            return
         if hasattr(self, "voice_bar"):
             self._render_state(self.c.current_state())
 
@@ -989,7 +1128,10 @@ class MainWindow(QMainWindow):
         self.voice_bar.set_level(float(getattr(self.c, "level", 0.0) or 0.0))
 
     def _render_state(self, state: str) -> None:
-        text, dot_color = STATE_META.get(state, STATE_META["unloaded"])
+        state_key = state if state in STATE_KEYS else "unloaded"
+        text_key = "ready" if state_key == "stopped" else state_key
+        text = tr(f"status.{text_key}")
+        dot_color = theme.COLORS.get(_STATE_DOTS.get(state_key, "faint"), theme.COLORS["faint"])
         pressed = state == "listening"
         for widget in (self._pill, self._pill_text):
             widget.setProperty("pressed", pressed)
@@ -1007,12 +1149,12 @@ class MainWindow(QMainWindow):
         else:
             self._meter_timer.stop()
             self.voice_bar.set_level(0.0)
-        if hasattr(self, "_tray_toggle"):
-            self._tray_toggle.setText("暂停听写" if self.c.enabled else "继续听写")
-        if hasattr(self, "_tray_recent"):
+        if self._tray_toggle is not None:
+            self._tray_toggle.setText(tr("tray.pause") if self.c.enabled else tr("tray.resume"))
+        if self._tray_recent is not None:
             self._tray_recent.setEnabled(bool(self.c.config.history))
         if self._tray is not None:
-            self._tray.setToolTip(f"语落 · {text}")
+            self._tray.setToolTip(tr("tray.tooltip_state", status=text))
 
     def _on_state_changed(self, state: str) -> None:
         if state == "listening":
@@ -1030,13 +1172,13 @@ class MainWindow(QMainWindow):
     def _retry_engine(self) -> None:
         self._error_banner.hide()
         self.c.restart_engine()
-        self._toast.show_message("正在重新加载语音模型…", "info", 2200)
+        self._toast.show_message(tr("toast.reloading"), "info", 2200)
 
     def _on_notice(self, message: str, kind: str) -> None:
         self._toast.show_message(message, kind)
         # Failures must be visible even when the main window is tucked away.
         if kind == "error" and not self.isVisible() and self._tray is not None and self._tray.isVisible():
-            self._tray.showMessage("语落 · 文字没能输入", message, theme.brand_icon(), 4200)
+            self._tray.showMessage(tr("tray.not_input_title"), message, theme.brand_icon(), 4200)
 
     def _on_result(self, payload: dict) -> None:
         self._hud.show_result(payload)
@@ -1048,9 +1190,9 @@ class MainWindow(QMainWindow):
         if not text:
             return
         if self.c.copy_text(text):
-            self._toast.show_message("已复制到剪贴板。", "success", 1800)
+            self._toast.show_message(tr("toast.copied"), "success", 1800)
         else:
-            self._toast.show_message("复制失败，请检查剪贴板是否被占用。", "error")
+            self._toast.show_message(tr("toast.copy_failed"), "error")
 
     def _redeliver(self, text: str) -> None:
         if not text:
@@ -1064,35 +1206,57 @@ class MainWindow(QMainWindow):
         ok, reason = self.c.redeliver(text)
         if ok:
             if self._tray is not None and self._tray.isVisible():
-                self._tray.showMessage("语落", f"已重新输入 {len(text)} 字。", theme.brand_icon(), 2200)
+                self._tray.showMessage(
+                    tr("brand.name"),
+                    tr("tray.retyped", count=len(text)),
+                    theme.brand_icon(),
+                    2200,
+                )
+            else:
+                self._toast.show_message(tr("tray.retyped", count=len(text)), "success", 2200)
         else:
             self.show_main()
             if reason == "own_window":
-                self._toast.show_message("请先点一下要输入文字的地方，再重新输入。", "info", 3200)
+                self._toast.show_message(tr("toast.click_to_type"), "info", 3200)
             else:
-                self._toast.show_message("没能自动输入到当前窗口，文字还在最上面一条听写记录里，可以复制后粘贴。", "error", 3600)
+                self._toast.show_message(tr("toast.redeliver_failed"), "error", 3600)
 
     # ======================================================================
     # Tray
     # ======================================================================
+    def _rebuild_tray(self) -> None:
+        old_tray = self._tray
+        old_menu = self._tray_menu
+        self._tray = None
+        self._tray_menu = None
+        self._tray_toggle = None
+        self._tray_recent = None
+        if old_tray is not None:
+            old_tray.hide()
+            old_tray.setContextMenu(None)
+            old_tray.deleteLater()
+        if old_menu is not None:
+            old_menu.deleteLater()
+        self._build_tray()
+
     def _build_tray(self) -> None:
         self._tray = None
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         tray = QSystemTrayIcon(theme.brand_icon(), self)
-        tray.setToolTip("语落 · 按住说，松手成字")
+        tray.setToolTip(tr("tray.tooltip"))
         menu = QMenu()
-        open_action = QAction("打开语落", menu)
+        open_action = QAction(tr("tray.open"), menu)
         open_action.triggered.connect(self.show_main)
         menu.addAction(open_action)
-        self._tray_toggle = QAction("暂停听写", menu)
+        self._tray_toggle = QAction(tr("tray.pause"), menu)
         self._tray_toggle.triggered.connect(self._toggle_enabled_from_tray)
         menu.addAction(self._tray_toggle)
-        self._tray_recent = QAction("重新输入最近一条", menu)
+        self._tray_recent = QAction(tr("tray.retype_latest"), menu)
         self._tray_recent.triggered.connect(self._redeliver_latest_from_tray)
         menu.addAction(self._tray_recent)
         menu.addSeparator()
-        quit_action = QAction("退出语落", menu)
+        quit_action = QAction(tr("tray.quit"), menu)
         quit_action.triggered.connect(self.quit_app)
         menu.addAction(quit_action)
         tray.setContextMenu(menu)
@@ -1105,8 +1269,8 @@ class MainWindow(QMainWindow):
         self.c.set_enabled(not self.c.enabled)
         if self._tray is not None:
             self._tray.showMessage(
-                "语落",
-                "听写已暂停。唤醒键已恢复正常用途。" if not self.c.enabled else "听写已恢复，按住唤醒键就能说话。",
+                tr("brand.name"),
+                tr("tray.paused") if not self.c.enabled else tr("tray.resumed"),
                 theme.brand_icon(),
                 1800,
             )
@@ -1164,8 +1328,8 @@ class MainWindow(QMainWindow):
         if not self._tray_hint_shown:
             self._tray_hint_shown = True
             self._tray.showMessage(
-                "语落还在后台",
-                "按住唤醒键就能继续听写。右键托盘图标可以选择暂停或退出。",
+                tr("tray.background_title"),
+                tr("tray.background_body"),
                 theme.brand_icon(),
                 4200,
             )

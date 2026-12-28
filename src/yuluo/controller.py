@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from .audio import AudioRecorder
 from .config import AppConfig, ConfigStore, MAX_HISTORY
 from .engine_thread import EngineService
+from .i18n import tr
 from .output import OutputManager
 from .paths import AppPaths
 from .postprocess import parse_hotwords, parse_rules, strip_trailing_punctuation
@@ -166,7 +167,7 @@ class AppController(QObject):
             self._emit_state()
         except Exception as exc:
             log.exception("无法启动录音")
-            self.notice.emit(f"无法启动麦克风：{exc}", "error")
+            self.notice.emit(tr("notice.mic_failed", error=exc), "error")
 
     # Public wrappers used by the on-screen hold-to-talk orb.
     def begin_recording(self) -> None:
@@ -182,14 +183,14 @@ class AppController(QObject):
         audio = self.recorder.stop()
         self._emit_state()
         if audio.size < self.recorder.SAMPLE_RATE * MIN_RECORD_SECONDS:
-            self.notice.emit("按住久一点，说话时间太短了", "info")
+            self.notice.emit(tr("notice.too_short"), "info")
             return
         if peak < MIN_LEVEL:
-            self.notice.emit("没有检测到说话声音，请检查麦克风", "info")
+            self.notice.emit(tr("notice.no_sound"), "info")
             return
         request_id = uuid.uuid4().hex
         if not self.engine.recognize(request_id, audio, self.config.language, _extract_model_hotwords(self.config.hotwords)):
-            self.notice.emit("识别引擎尚未就绪", "error")
+            self.notice.emit(tr("notice.engine_not_ready"), "error")
             return
         if self.config.save_audio:
             self._pending_audio[request_id] = audio
@@ -223,7 +224,7 @@ class AppController(QObject):
         audio = self._pending_audio.pop(request_id, None)
         if error:
             self._emit_state()
-            self.notice.emit(f"识别失败：{error}", "error")
+            self.notice.emit(tr("notice.recognize_failed", error=error), "error")
             payload = {
                 "ok": False,
                 "text": "",
@@ -237,16 +238,16 @@ class AppController(QObject):
         text = self._polish(raw)
         if not text:
             self._emit_state()
-            self.notice.emit("没有识别到文字，再说一次试试", "info")
+            self.notice.emit(tr("notice.no_text"), "info")
             self.result_ready.emit({"ok": False, "text": "", "error": "", "duration": duration, "elapsed": elapsed, "clock": datetime.now().strftime("%H:%M:%S")})
             return
         now = datetime.now()
         delivered, reason = self.output.send_text(text, self.config.output_mode)
         if not delivered:
             if reason in ("own_window", "target_unavailable", "no_target"):
-                self.notice.emit("文字已生成，但刚才的输入窗口不可用了；已保存在语落里，可以复制后粘贴。", "error")
+                self.notice.emit(tr("notice.target_lost"), "error")
             else:
-                self.notice.emit("没能自动输入到刚才的窗口，文字已保存在结果卡里，可以复制或重发。", "error")
+                self.notice.emit(tr("notice.delivery_failed"), "error")
         audio_file = self._save_audio(audio) if (self.config.save_audio and audio is not None) else ""
         entry = {
             "text": text,
@@ -388,7 +389,7 @@ class AppController(QObject):
         try:
             self.store.save(self.config)
         except Exception:
-            self.notice.emit("设置没能保存到磁盘，请检查 D 盘目录权限", "error")
+            self.notice.emit(tr("notice.save_config_failed"), "error")
         self.config_changed.emit()
 
     def _ensure_phoneme(self):

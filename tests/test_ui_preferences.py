@@ -49,24 +49,46 @@ def test_optional_hud_can_be_enabled_and_switched_off_immediately(qapp, quiet_co
     assert hud.isVisible() is False
 
 
-def test_optional_hud_is_strictly_grayscale_even_while_listening(qapp, quiet_controller):
+def test_optional_hud_keeps_warm_accent_for_listening_only(qapp, quiet_controller):
+    from yuluo.ui import theme
     from yuluo.ui.hud import Hud
+
+    def pixel_counts(widget):
+        image = widget.grab().toImage()
+        opaque = warm = 0
+        for y in range(image.height()):
+            for x in range(image.width()):
+                color = image.pixelColor(x, y)
+                if color.alpha() == 0:
+                    continue
+                opaque += 1
+                red, green, blue = color.red(), color.green(), color.blue()
+                # The dark palette's charcoal has a faint green tint. The HUD's
+                # warm accent is the only colour that leans strongly towards red.
+                if red > green > blue and red - blue >= 30:
+                    warm += 1
+        return opaque, warm
 
     hud = Hud(quiet_controller)
     hud.set_enabled(True)
     try:
         quiet_controller.level = 0.65
         hud._phase = 0.8
-        hud.on_state_changed("listening")
-        assert hud.isVisible() is True
-        image = hud.grab().toImage()
-        colored = 0
-        for y in range(image.height()):
-            for x in range(image.width()):
-                color = image.pixelColor(x, y)
-                if color.alpha() > 0 and (color.red() != color.green() or color.green() != color.blue()):
-                    colored += 1
-        assert colored == 0
+        for mode in ("light", "dark"):
+            theme.set_theme(mode)
+            hud.hide_hud()
+            hud.on_state_changed("recognizing")
+            qapp.processEvents()
+            opaque, warm = pixel_counts(hud)
+            assert opaque > 0
+            assert warm == 0, f"{mode}: neutral HUD states must not show the warm accent"
+
+            hud._started = 0.0
+            hud.on_state_changed("listening")
+            qapp.processEvents()
+            assert hud.isVisible() is True
+            opaque, warm = pixel_counts(hud)
+            assert 200 < warm < opaque * 0.35, "amber is a modest accent, not a repaint"
     finally:
         hud.set_enabled(False)
         hud.deleteLater()

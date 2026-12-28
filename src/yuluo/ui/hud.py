@@ -1,7 +1,7 @@
 """Optional floating, never-focus-stealing status capsule (off by default).
 
-It shares the main window's monochrome language: a near-black capsule with
-white and grey ink.  Listening is shown in white/grey, never in a warm accent.
+The capsule is always dark and neutral; a subtle warm accent appears only on
+its listening state, matching the main voice bar.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QWidget
 
+from ..i18n import tr
 from . import theme
 
 GWL_EXSTYLE = -20
@@ -163,10 +164,12 @@ class Hud(QWidget):
             p.drawRoundedRect(card.adjusted(-g, -g + 3, g, g + 3), 14 + g, 14 + g)
 
         if self._mode == "listening":
-            p.setBrush(QColor(theme.COLORS["dark_surface"]))
+            p.setBrush(QColor(theme.COLORS["hud_bg"]))
+            border = QColor(theme.COLORS["hud_accent"])
         else:
-            p.setBrush(QColor("#1A1A1A"))
-        p.setPen(QPen(QColor("#3C3C3C"), 1.0))
+            p.setBrush(QColor(theme.COLORS["hud_bg"]))
+            border = QColor(theme.COLORS["hud_border"])
+        p.setPen(QPen(border, 1.0))
         p.drawRoundedRect(card, 14, 14)
 
         if self._mode == "listening":
@@ -187,8 +190,10 @@ class Hud(QWidget):
     def _paint_listening(self, p: QPainter, card: QRectF) -> None:
         center = QPointF(38, 41)
         pulse = (math.sin(self._phase) + 1) / 2
-        key = QColor("#D6D6D6")
-        ring = QColor("#FFFFFF")
+        accent = QColor(theme.COLORS["hud_accent"])
+        fg = QColor(theme.COLORS["hud_fg"])
+        key = accent
+        ring = accent
         ring.setAlpha(int(40 + 70 * (1 - pulse)))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(ring, 1.8))
@@ -196,18 +201,17 @@ class Hud(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(key)
         p.drawEllipse(center, 15, 15)
-        p.setBrush(QColor("#1A1A1A"))
+        p.setBrush(QColor(theme.COLORS["hud_fg"]))
         p.drawEllipse(center, 4.5, 4.5)
 
-        title_font = QFont("Microsoft YaHei UI", 11)
-        title_font.setWeight(QFont.Weight.DemiBold)
+        title_font = theme.ui_font(11, 600)
         p.setFont(title_font)
-        p.setPen(QColor("#FAFAFA"))
-        p.drawText(QRectF(62, 15, 230, 24), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "正在聆听…")
+        p.setPen(fg)
+        p.drawText(QRectF(62, 15, 260, 24), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, tr("hud.listening"))
         elapsed = max(0.0, time.monotonic() - self._started)
-        small = QFont("Microsoft YaHei UI", 9)
+        small = theme.ui_font(9)
         p.setFont(small)
-        p.setPen(QColor("#BDBDBD"))
+        p.setPen(QColor(theme.COLORS["hud_muted"]))
         p.drawText(QRectF(card.right() - 90, 15, 68, 24), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{elapsed:0.1f}s")
 
         level = max(0.0, min(1.0, float(getattr(self.controller, "level", 0.0) or 0.0)))
@@ -229,7 +233,7 @@ class Hud(QWidget):
             envelope = 0.22 + 0.78 * math.sin(norm * math.pi / 2.0)
             shape = 0.45 + 0.55 * abs(math.sin(self._phase * 0.8 + i * 0.55))
             bar_h = 2.0 + level * envelope * shape * 17.0
-            color = QColor("#FFFFFF") if i % 7 in (0, 1, 2) else QColor("#BDBDBD")
+            color = accent if i % 7 in (0, 1, 2) else QColor(theme.COLORS["hud_fg"])
             color.setAlpha(215)
             p.setBrush(color)
             p.drawRoundedRect(QRectF(start_x + i * (bar_w + gap), base_y - bar_h, bar_w, bar_h), 1.5, 1.5)
@@ -237,61 +241,58 @@ class Hud(QWidget):
     def _paint_recognizing(self, p: QPainter, card: QRectF) -> None:
         center = QPointF(38, 41)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#333333"))
+        p.setBrush(QColor(theme.COLORS["hud_border"]))
         p.drawEllipse(center, 15, 15)
         rect = QRectF(center.x() - 9, center.y() - 9, 18, 18)
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(QColor("#FFFFFF"), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.setPen(QPen(QColor(theme.COLORS["hud_fg"]), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         start = -int(math.degrees(self._phase * 2.0) * 16) % (360 * 16)
         p.drawArc(rect, start, 100 * 16)
 
-        title_font = QFont("Microsoft YaHei UI", 11)
-        title_font.setWeight(QFont.Weight.DemiBold)
+        title_font = theme.ui_font(11, 600)
         p.setFont(title_font)
-        p.setPen(QColor("#FAFAFA"))
+        p.setPen(QColor(theme.COLORS["hud_fg"]))
         dots = "·" * (int(self._phase * 1.4) % 3 + 1)
-        p.drawText(QRectF(62, 18, 300, 24), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "正在识别" + dots)
-        small = QFont("Microsoft YaHei UI", 9)
+        p.drawText(QRectF(62, 18, 300, 24), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, tr("hud.recognizing") + dots)
+        small = theme.ui_font(9)
         p.setFont(small)
-        p.setPen(QColor("#B5B5B5"))
-        p.drawText(QRectF(62, 42, card.width() - 90, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SenseVoice · 本地识别")
+        p.setPen(QColor(theme.COLORS["hud_dim"]))
+        p.drawText(QRectF(62, 42, card.width() - 90, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, tr("hud.local"))
 
     def _paint_result(self, p: QPainter, card: QRectF) -> None:
         payload = self._payload
         ok = bool(payload.get("ok"))
         if not ok:
-            center = self._left_circle(p, QColor("#D0D0D0"))
-            pm = theme.icon_pixmap("x", "#1A1A1A", 18, 2.0)
+            center = self._left_circle(p, QColor(theme.COLORS["hud_muted"]))
+            pm = theme.icon_pixmap("x", theme.COLORS["hud_bg"], 18, 2.0)
             p.drawPixmap(int(center.x() - 9), int(center.y() - 9), 18, 18, pm)
-            title_font = QFont("Microsoft YaHei UI", 11)
-            title_font.setWeight(QFont.Weight.DemiBold)
+            title_font = theme.ui_font(11, 600)
             p.setFont(title_font)
-            p.setPen(QColor("#FAFAFA"))
-            p.drawText(QRectF(62, 21, card.width() - 88, 24), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "没有听清，再说一次试试")
+            p.setPen(QColor(theme.COLORS["hud_fg"]))
+            p.drawText(QRectF(62, 21, card.width() - 88, 24), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, tr("hud.no_speech"))
             return
 
         delivered = bool(payload.get("delivered"))
-        center = self._left_circle(p, QColor("#FFFFFF") if delivered else QColor("#C9C9C9"))
-        pm = theme.icon_pixmap("check" if delivered else "info", "#1A1A1A", 18, 2.0)
+        center = self._left_circle(p, QColor(theme.COLORS["hud_fg"]) if delivered else QColor(theme.COLORS["hud_muted"]))
+        pm = theme.icon_pixmap("check" if delivered else "info", theme.COLORS["hud_bg"], 18, 2.0)
         p.drawPixmap(int(center.x() - 9), int(center.y() - 9), 18, 18, pm)
 
         text = str(payload.get("text") or "")
-        title_font = QFont("Microsoft YaHei UI", 11)
-        title_font.setWeight(QFont.Weight.DemiBold)
+        title_font = theme.ui_font(11, 600)
         p.setFont(title_font)
-        p.setPen(QColor("#FAFAFA"))
+        p.setPen(QColor(theme.COLORS["hud_fg"]))
         metrics = QFontMetrics(title_font)
         preview = metrics.elidedText(text, Qt.TextElideMode.ElideRight, int(card.width() - 92))
         p.drawText(QRectF(62, 15, card.width() - 86, 24), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, preview)
 
-        meta_font = QFont("Microsoft YaHei UI", 9)
+        meta_font = theme.ui_font(9)
         p.setFont(meta_font)
-        p.setPen(QColor("#D0D0D0") if delivered else QColor("#A8A8A8"))
+        p.setPen(QColor(theme.COLORS["hud_muted"]) if delivered else QColor(theme.COLORS["hud_dim"]))
         elapsed = float(payload.get("elapsed") or 0.0)
         duration = float(payload.get("duration") or 0.0)
         chars = len(text)
         if delivered:
-            meta = f"已输入 {chars} 字   ·   识别 {elapsed:.2f}s   ·   音频 {duration:.1f}s"
+            meta = tr("hud.typed", chars=chars, elapsed=elapsed, duration=duration)
         else:
-            meta = f"已生成 {chars} 字，未自动输入   ·   识别 {elapsed:.2f}s"
+            meta = tr("hud.not_delivered", chars=chars, elapsed=elapsed)
         p.drawText(QRectF(62, 40, card.width() - 86, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, meta)

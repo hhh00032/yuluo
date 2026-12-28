@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QObject, Signal
 
+from .i18n import tr
 from .paths import AppPaths
 
 log = logging.getLogger(__name__)
@@ -128,7 +129,7 @@ class EngineService(QObject):
             encoder, decoder, tokenizer = self.model_files()
             missing = [p.name for p in (encoder, decoder, tokenizer) if not p.is_file()]
             if missing:
-                raise FileNotFoundError("缺少模型文件：" + "、".join(missing) + f"\n模型目录：{encoder.parent}")
+                raise FileNotFoundError(tr("engine.missing_models", missing=", ".join(missing), folder=encoder.parent))
             from .inference.engine import SenseVoiceInference
             from .inference.schema import ASREngineConfig
 
@@ -197,5 +198,5 @@ def _humanize_error(exc: Exception) -> str:
     if isinstance(exc, FileNotFoundError):
         return message
     if "onnxruntime" in message.lower() or "protobuf" in message.lower() or isinstance(exc, ImportError):
-        return f"识别引擎组件加载失败（{name}）：{message}"
-    return f"{name}：{message}"
+        return tr("engine.component_failed", name=name, message=message)
+    return tr("engine.generic", name=name, message=message)

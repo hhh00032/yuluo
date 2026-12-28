@@ -463,24 +463,10 @@ def test_empty_history_is_a_single_quiet_hint(qapp, window):
     assert len(hints) == 1
 
 
-def test_theme_is_strictly_monochrome_and_voice_states_have_readable_contrast():
+def test_light_and_dark_palettes_have_readable_contrast():
     import re
 
     from yuluo.ui import theme
-
-    colors = theme.COLORS
-    for legacy_green in ("#0D9488", "#0F766E", "#14B8A6", "#D9F99D"):
-        assert legacy_green not in colors.values()
-    for legacy_warm in ("accent", "accent_hover", "amber", "amber_soft"):
-        assert legacy_warm not in colors
-    for name, value in colors.items():
-        if isinstance(value, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", value):
-            r, g, b = (int(value[i : i + 2], 16) for i in (1, 3, 5))
-            assert r == g == b, f"{name} is not a neutral grey: {value}"
-    # Even the generated stylesheet must contain only true greys.
-    for value in re.findall(r"#[0-9A-Fa-f]{6}", theme.stylesheet()):
-        r, g, b = (int(value[i : i + 2], 16) for i in (1, 3, 5))
-        assert r == g == b, f"stylesheet leaks a non-grey colour: {value}"
 
     def luminance(hex_color):
         channels = [int(hex_color[i : i + 2], 16) / 255.0 for i in (1, 3, 5)]
@@ -491,8 +477,66 @@ def test_theme_is_strictly_monochrome_and_voice_states_have_readable_contrast():
         high, low = sorted((luminance(a), luminance(b)), reverse=True)
         return (high + 0.05) / (low + 0.05)
 
-    # Pressed (listening) and resting states are both comfortably readable.
-    assert contrast("#FFFFFF", colors["voice_pressed"]) >= 4.5
-    assert contrast(colors["voice_idle_ink"], colors["voice_idle"]) >= 4.5
-    assert contrast(colors["voice_idle_hint"], colors["voice_idle"]) >= 4.5
-    assert contrast(colors["voice_idle_muted"], colors["voice_idle"]) >= 4.5
+    warm_keys = {
+        "voice_listening_bg",
+        "voice_listening_border",
+        "voice_listening_hover_border",
+        "voice_listening_subtle",
+        "voice_listening_wave",
+        "voice_pressed",
+        "voice_pressed_border",
+        "hud_accent",
+    }
+    light, dark = theme.palette("light"), theme.palette("dark")
+    assert set(light) == set(dark), "both palettes must expose the same tokens"
+    assert theme.current_theme() == "light"
+    assert theme.set_theme("dark") == "dark" and theme.current_theme() == "dark"
+    assert "#0F1110" in theme.stylesheet()
+    assert theme.palette("dark")["bg"] == "#0F1110"
+    assert theme.set_theme("light") == "light" and theme.current_theme() == "light"
+
+    for mode in ("light", "dark"):
+        colors = theme.palette(mode)
+        for legacy_green in ("#0D9488", "#0F766E", "#14B8A6", "#D9F99D"):
+            assert legacy_green not in colors.values()
+        for name, value in colors.items():
+            if not isinstance(value, str) or not re.fullmatch(r"#[0-9A-Fa-f]{6}", value):
+                continue
+            red, green, blue = (int(value[i : i + 2], 16) for i in (1, 3, 5))
+            spread = max(red, green, blue) - min(red, green, blue)
+            if name in warm_keys:
+                # Warm amber exists only for the listening indicator and HUD accent.
+                # Soft tints (for example #FFF4EA) are allowed alongside the stronger accent.
+                assert red > green > blue, (mode, name, value)
+            elif mode == "light":
+                assert spread == 0, f"light palette token {name} should stay neutral: {value}"
+            else:
+                # The black theme uses subtly green-tinted charcoal, never a saturated hue.
+                assert spread <= 20, f"dark palette token {name} leaks a strong hue: {value}"
+
+        # Generous contrast for primary, secondary and tertiary copy on every surface.
+        for fg, bg in (
+            ("on_primary", "primary"),
+            ("ink", "surface"),
+            ("body", "surface"),
+            ("copy", "surface"),
+            ("muted", "surface"),
+            ("faint", "surface"),
+            ("body", "surface_soft"),
+            ("guide_text", "guide_bg"),
+            ("guide_label", "guide_bg"),
+            ("sidebar_text", "sidebar_bg"),
+            ("sidebar_muted", "sidebar_bg"),
+            ("toast_fg", "toast_bg"),
+            ("toast_error_fg", "toast_error_bg"),
+            ("tooltip_fg", "tooltip_bg"),
+        ):
+            assert contrast(colors[fg], colors[bg]) >= 4.5, (mode, fg, bg)
+
+        # Neutral resting voice bar, warm listening bar: both readable in either theme.
+        for fg in ("voice_idle_ink", "voice_idle_hint", "voice_idle_muted"):
+            assert contrast(colors[fg], colors["voice_idle"]) >= 4.5, (mode, fg)
+        for fg in ("voice_listening_ink", "voice_listening_subtle"):
+            assert contrast(colors[fg], colors["voice_listening_bg"]) >= 4.5, (mode, fg)
+        for fg in ("hud_fg", "hud_muted", "hud_dim"):
+            assert contrast(colors[fg], colors["hud_bg"]) >= 4.5, (mode, fg)
