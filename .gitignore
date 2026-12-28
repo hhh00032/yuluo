@@ -17,6 +17,7 @@ dist/
 # Large local model weights — fetched separately, never committed
 models/*
 !models/README.md
+!models/README.en.md
 
 # OS / editor noise
 .DS_Store

@@ -61,14 +61,16 @@ foreach ($name in @("SenseVoice-Encoder.fp16.onnx", "SenseVoice-CTC.fp16.onnx", 
         Copy-Item -LiteralPath $from -Destination $to -Force
     }
 }
-foreach ($name in @("LICENSE", "THIRD_PARTY_NOTICES.md", "README.md")) {
+foreach ($name in @("LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "README.en.md")) {
     $from = Join-Path $repo $name
     if (Test-Path -LiteralPath $from) { Copy-Item -LiteralPath $from -Destination (Join-Path $appDir $name) -Force }
 }
 $srcLicenses = Join-Path $repo "licenses"
 if (-not (Test-Path -LiteralPath $srcLicenses)) { throw "Missing license archive: $srcLicenses" }
 Copy-Item -LiteralPath $srcLicenses -Destination (Join-Path $appDir "licenses") -Recurse -Force
-Copy-Item -LiteralPath (Join-Path $repo "models\README.md") -Destination (Join-Path $appDir "models\README.md") -Force
+foreach ($name in @("README.md", "README.en.md")) {
+    Copy-Item -LiteralPath (Join-Path $repo "models\$name") -Destination (Join-Path $appDir "models\$name") -Force
+}
 
 Write-Host "[4/4] Done."
 $sizeMB = [math]::Round(((Get-ChildItem -LiteralPath $appDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)

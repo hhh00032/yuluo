@@ -1,6 +1,8 @@
 # 模型目录
 
-模型权重体积较大，不纳入 Git 版本管理（见根目录 `.gitignore`），只保存在本机 D 盘。
+简体中文 ｜ [English](README.en.md)
+
+模型权重体积较大，不纳入 Git 版本管理（见根目录 `.gitignore`），需要放在本机模型目录中。
 
 语落 v1.0.0 使用 **SenseVoice-Small**（ONNX 导出）作为本地识别模型，需要
 `models/SenseVoice-Small/` 下这三个文件：
@@ -13,8 +15,8 @@
 
 ## 来源与许可
 
-这三个文件在开发时从本机已安装的 CapsWriter-Offline 程序目录复制而来，是 **SenseVoiceSmall** 的 ONNX
-推理格式衍生物；没有上传到本仓库或远端仓库。模型由 FunAudioLLM / FunASR（阿里巴巴集团）发布，
+这三个文件是 **SenseVoiceSmall** 的 ONNX 推理格式衍生物；没有提交到本仓库或远端仓库。
+模型由 FunAudioLLM / FunASR（阿里巴巴集团）发布，
 **不适用本项目的 MIT 许可**，而适用专门的模型许可。
 
 - 原模型：[FunAudioLLM/SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall)
